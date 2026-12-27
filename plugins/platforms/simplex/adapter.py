@@ -194,6 +194,7 @@ class SimplexAdapter(BasePlatformAdapter):
             self.auto_accept = env_auto.strip().lower() not in {"0", "false", "no", ""}
         else:
             self.auto_accept = bool(extra.get("auto_accept", True))
+        self._reactions = str(extra.get("reactions", "true")).strip().lower() not in {"0", "false", "no", "off"}
         # Without SIMPLEX_GROUP_ALLOWED group messages are ignored (safer default); ``*`` = any group.
         group_allowed_str = _get_scoped_secret("SIMPLEX_GROUP_ALLOWED", "") or extra.get("group_allowed", "")
         # Parse allowlists — group policy is derived from presence of group allowlist Scoped reads (#93522):
@@ -625,9 +626,11 @@ class SimplexAdapter(BasePlatformAdapter):
             timestamp = datetime.fromisoformat(ts_str) if ts_str else datetime.now(tz=UTC)
         except (ValueError, AttributeError):
             timestamp = datetime.now(tz=UTC)
+        item_id = meta.get("itemId")
         msg_event = MessageEvent(
             source=source, text=text or "", message_type=msg_type, media_urls=media_urls,
-            media_types=media_types, media_filenames=media_filenames, timestamp=timestamp, raw_message=chat_item)
+            media_types=media_types, media_filenames=media_filenames, timestamp=timestamp, raw_message=chat_item,
+            message_id=str(item_id) if item_id is not None else None)
         logger.debug("SimpleX: message from %s in %s: %s", _redact_id(sender_id), chat_id[:20], (text or "")[:50])
         if msg_type == MessageType.TEXT and text:  # batch rapid-fire text into one combined message
             self._enqueue_text_event(msg_event)
@@ -684,7 +687,7 @@ class SimplexAdapter(BasePlatformAdapter):
         return None
 
     async def _send_fire_and_forget(self, command: str) -> bool:
-        """Send a command the daemon never replies to with a corrId (e.g. ``/freceive``);
+        """Send a command whose reply we do not wait for (e.g. ``/freceive``, ``/_reaction``);
         returns whether the WebSocket write succeeded."""
         return await self._send_ws({"corrId": self._make_corr_id(), "cmd": command})
 
@@ -840,7 +843,34 @@ class SimplexAdapter(BasePlatformAdapter):
         return await self._send_items(chat_id, [item], "Failed to send voice message")
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
-        """SimpleX has no typing-indicator API — no-op."""
+        """SimpleX has no typing-indicator API — no-op (reactions acknowledge the message instead)."""
+
+    # base.on_processing_complete swaps the ack for one of these; CANCELLED leaves it unreacted.
+    _ACK_EMOJI = "👍"
+    _OK_EMOJI = "✅"
+    _FAIL_EMOJI = "👎"
+
+    def _reactions_enabled(self) -> bool:
+        return self._reactions
+
+    async def _send_reaction(self, chat_id: str, message_id: str, emoji: str, state: str) -> bool:
+        """Write ``/_reaction`` without awaiting the reply: it is cosmetic, so a slow daemon must not
+        hold up the turn, and the socket keeps on/off/on in order."""
+        if not str(message_id).isdecimal():
+            return False
+        target = f"#{chat_id[6:]}" if chat_id.startswith("group:") else f"@{chat_id}"
+        payload = json.dumps({"type": "emoji", "emoji": emoji}, ensure_ascii=False)
+        return await self._send_fire_and_forget(f"/_reaction {target} {message_id} {state} {payload}")
+
+    async def _add_reaction(self, chat_id: str, message_id: str, emoji: str) -> bool:
+        return await self._send_reaction(chat_id, message_id, emoji, "on")
+
+    async def _remove_reaction(self, chat_id: str, message_id: str) -> bool:
+        return await self._send_reaction(chat_id, message_id, self._ACK_EMOJI, "off")
+
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        if self._reactions and event.message_id:
+            await self._add_reaction(event.source.chat_id, event.message_id, self._ACK_EMOJI)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         is_group = chat_id.startswith("group:")

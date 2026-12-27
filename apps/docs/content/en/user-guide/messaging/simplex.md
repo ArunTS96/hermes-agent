@@ -91,6 +91,19 @@ documents never reach the agent (the gateway logs one
 `relative file path ... but files_folder is unset` warning each time the
 SimpleX adapter starts).
 
+### Reactions (`config.yaml`)
+
+SimpleX has no typing indicator, so the adapter reacts to your message while it
+works: 👍 when processing starts, then ✅ on success or 👎 on failure. To turn
+this off:
+
+```yaml
+platforms:
+  simplex:
+    extra:
+      reactions: false
+```
+
 ## Find your contact ID
 
 After starting the daemon, open a conversation with your agent contact. The numeric `contactId` appears in session logs (or run `/contacts` in the daemon). `SIMPLEX_ALLOWED_USERS` matches only this ID: display names are chosen by the contact and can collide, so they are ignored.
